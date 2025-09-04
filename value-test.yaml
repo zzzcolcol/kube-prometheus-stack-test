@@ -1,0 +1,394 @@
+global:
+  affinity: &global-affinity
+    nodeAffinity:
+      requiredDuringSchedulingIgnoredDuringExecution:
+        nodeSelectorTerms:
+          - matchExpressions:
+              - key: role
+                operator: In
+                values:
+                - devops
+  # ❗️ 여기에 global tolerations를 추가합니다.
+  tolerations: &global-tolerations
+    - key: "role"
+      operator: "Equal"
+      value: "devops"
+      effect: "NoSchedule"
+
+
+    
+alertmanager:
+  ## Deploy alertmanager
+  ##
+  enabled: true
+
+
+  ##
+  networkPolicy:
+    # -- Enable network policy for Alertmanager
+    enabled: false
+
+    # -- Define policy types. If egress is enabled, both Ingress and Egress will be used
+    # Valid values are ["Ingress"] or ["Ingress", "Egress"]
+    ##
+    policyTypes:
+      - Ingress
+
+    # -- Gateway (formerly ingress controller) configuration
+    ##
+
+    enableClusterRules: true
+
+    # -- Configure monitoring component rules
+    ##
+    monitoringRules:
+      # -- Enable ingress from Prometheus
+      ##
+      prometheus: true
+      # -- Enable ingress for config reloader metrics
+      ##
+      configReloader: true
+
+
+  serviceAccount:
+    create: true
+    name: ""
+    annotations: {}
+    automountServiceAccountToken: true
+
+
+  ## Alertmanager configuration directives
+  ## ref: https://prometheus.io/docs/alerting/configuration/#configuration-file
+  ##      https://prometheus.io/webtools/alerting/routing-tree-editor/
+  ##
+  config:
+    global:
+      resolve_timeout: 5m
+    inhibit_rules:
+      - source_matchers:
+          - 'severity = critical'
+        target_matchers:
+          - 'severity =~ warning|info'
+        equal:
+          - 'namespace'
+          - 'alertname'
+      - source_matchers:
+          - 'severity = warning'
+        target_matchers:
+          - 'severity = info'
+        equal:
+          - 'namespace'
+          - 'alertname'
+      - source_matchers:
+          - 'alertname = InfoInhibitor'
+        target_matchers:
+          - 'severity = info'
+        equal:
+          - 'namespace'
+      - target_matchers:
+          - 'alertname = InfoInhibitor'
+
+    route:
+      group_by: ['namespace', 'alertname']
+      group_wait: 60s
+      group_interval: 5m
+      repeat_interval: 12h
+      receiver: 'slack-alerts'
+      
+      routes:
+      # Watchdog는 여전히 null로 (생존 확인용)
+      - receiver: 'null'
+        matchers:
+          - alertname = "Watchdog"
+    
+    receivers:
+    - name: 'slack-alerts'
+      slack_configs:
+      - api_url: 'https://hooks.slack.com/services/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'
+        channel: '#alarm'
+        icon_url: https://avatars3.githubusercontent.com/u/3380462
+        title: |-
+          [{{ .Status | toUpper }}{{ if eq .Status "firing" }}:{{ .Alerts.Firing | len }}{{ end }}] {{ .CommonLabels.alertname }} for {{ .CommonLabels.job }}
+        text: >-
+            {{ range .Alerts -}}
+            *Alert:* {{ .Annotations.title }}{{ if .Labels.severity }} - `{{ .Labels.severity }}`{{ end }}
+
+            *Description:* {{ .Annotations.description }}
+
+            *Details:*
+              {{ range .Labels.SortedPairs }} • *{{ .Name }}:* `{{ .Value }}`
+              {{ end }}
+            {{ end }}
+        send_resolved: true
+
+    # null 수신자 유지 (Watchdog용)
+    - name: 'null'
+
+    templates:
+    - '/etc/alertmanager/config/*.tmpl'
+
+
+  ingress:
+    enabled: false
+    ingressClassName: "alb"
+
+    annotations:
+      kubernetes.io/ingress.class: alb
+      alb.ingress.kubernetes.io/scheme: internet-facing
+      alb.ingress.kubernetes.io/target-type: ip
+      alb.ingress.kubernetes.io/listen-ports: '[{"HTTP":80}]'
+    
+    hosts: []
+    path: /
+    pathType: Prefix
+
+  service:
+    type: ClusterIP
+    port: 80
+    targetPort: 9093
+  alertmanagerSpec:
+    affinity: *global-affinity
+    tolerations: *global-tolerations # ❗️ alias로 toleration 적용
+    storage:
+      volumeClaimTemplate:
+        spec:
+          storageClassName: monitor-sc
+          accessModes: ["ReadWriteOnce"]
+          resources:
+            requests:
+              storage: 10Gi
+grafana:
+  defaultDashboardsTimezone: Asia/Seoul
+  affinity: *global-affinity
+  tolerations: *global-tolerations # ❗️ alias로 toleration 적용
+  enabled: true
+  namespaceOverride: ""
+
+  persistence:
+    enabled: true
+    accessModes:
+      - ReadWriteOnce
+    size: 10Gi
+    storageClassName: monitor-sc
+  operator:
+
+    dashboardsConfigMapRefEnabled: false
+
+    resyncPeriod: 10m
+    folder: General
+  defaultDashboardsEditable: true
+  defaultDashboardsInterval: 1m
+
+  adminUser: admin
+  adminPassword: aprkwhs!
+
+  ingress:
+    ## If true, Grafana Ingress will be created
+    ##
+    enabled: true
+    ingressClassName: "alb"
+
+    annotations:
+      kubernetes.io/ingress.class: alb
+      alb.ingress.kubernetes.io/scheme: internet-facing
+      alb.ingress.kubernetes.io/target-type: ip
+      alb.ingress.kubernetes.io/listen-ports: '[{"HTTP":80}]'
+      alb.ingress.kubernetes.io/healthcheck-port: "3000"
+      alb.ingress.kubernetes.io/healthcheck-protocol: HTTP
+      alb.ingress.kubernetes.io/healthcheck-path: "/api/health"
+
+    labels: {}
+
+    hosts: []
+
+    paths: []
+    #  - /*
+    tls: []
+  serviceAccount:
+    create: true
+    autoMount: true
+
+  sidecar:
+    dashboards:
+      enabled: true
+      label: grafana_dashboard
+      labelValue: "1"
+      # Allow discovery in all namespaces for dashboards
+      searchNamespace: ALL
+
+      # Support for new table panels, when enabled grafana auto migrates the old table panels to newer table panels
+      enableNewTablePanelSyntax: false
+
+      ## Annotations for Grafana dashboard configmaps
+      ##
+      annotations: {}
+      multicluster:
+        global:
+          enabled: false
+        etcd:
+          enabled: false
+      provider:
+        allowUiUpdates: false
+    datasources:
+      enabled: true
+      defaultDatasourceEnabled: true
+      isDefaultDatasource: true
+      name: Prometheus
+      uid: prometheus
+      httpMethod: POST
+      createPrometheusReplicasDatasources: false
+      prometheusServiceName: prometheus-operated
+      label: grafana_datasource
+      labelValue: "1"
+      alertmanager:
+        enabled: true
+        name: Alertmanager
+        uid: alertmanager
+        handleGrafanaManagedAlerts: false
+        implementation: prometheus
+  serviceMonitor:
+    enabled: true
+    path: "/metrics"
+    labels: {}
+    interval: ""
+    scheme: http
+    tlsConfig: {}
+    scrapeTimeout: 30s
+
+    relabelings: []
+kubernetesServiceMonitors:
+  enabled: true
+kubeApiServer:
+
+  enabled: true
+  tlsConfig:
+    serverName: kubernetes
+    insecureSkipVerify: false
+  serviceMonitor:
+    enabled: true
+    jobLabel: component
+    selector:
+      matchLabels:
+        component: apiserver
+        provider: kubernetes
+
+kubeStateMetrics:
+  enabled: true
+
+
+## Configuration for kube-state-metrics subchart
+##
+kube-state-metrics:
+  affinity: *global-affinity
+  tolerations: *global-tolerations # ❗️ alias로 toleration 적용
+  metricLabelsAllowlist:
+    - nodes=[eks.amazonaws.com/nodegroup,karpenter.sh/nodepool,eks.amazonaws.com/capacityType,topology.kubernetes.io/zone]
+  namespaceOverride: ""
+  rbac:
+    create: true
+  releaseLabel: true
+
+  ## Enable scraping via kubernetes-service-endpoints
+  ## Disabled by default as we service monitor is enabled below
+  ##
+  prometheusScrape: false
+
+  prometheus:
+    monitor:
+      enabled: true
+
+
+  selfMonitor:
+    enabled: false
+
+
+## Deploy node exporter as a daemonset to all nodes
+##
+nodeExporter:
+  tolerations:
+  - operator: "Exists"
+  enabled: true
+  operatingSystems:
+    linux:
+      enabled: true
+    aix:
+      enabled: false
+    darwin:
+      enabled: false
+
+
+prometheusOperator:
+  affinity: *global-affinity
+  tolerations: *global-tolerations # ❗️ alias로 toleration 적용
+
+  enabled: true
+
+  admissionWebhooks:
+    timeoutSeconds: 10
+    enabled: true
+    patch:
+      enabled: true
+      affinity: *global-affinity
+      tolerations: *global-tolerations # ❗️ patch 잡에도 명시적으로 적용
+
+prometheus:
+  enabled: true
+
+  ingress:
+    enabled: true
+    ingressClassName: "alb"
+
+    annotations:
+      kubernetes.io/ingress.class: alb
+      alb.ingress.kubernetes.io/scheme: internet-facing
+      alb.ingress.kubernetes.io/target-type: ip
+      alb.ingress.kubernetes.io/listen-ports: '[{"HTTP":80}]'
+    
+    hosts: []
+    path: /
+    pathType: Prefix
+
+  service:
+    type: ClusterIP
+    port: 80
+    targetPort: 9090
+
+  prometheusSpec:
+    ruleSelector: {}            # 같은 네임스페이스의 PrometheusRule 전부 허용
+    ruleNamespaceSelector: {}   # 모든 네임스페이스 허용(운영에선 라벨 제한 권장)
+    web:
+      enableAdminAPI: true
+    affinity: *global-affinity
+    tolerations: *global-tolerations # ❗️ alias로 toleration 적용
+
+
+    storageSpec:
+      volumeClaimTemplate:
+        spec:
+          storageClassName: monitor-sc
+          accessModes: ["ReadWriteOnce"]
+          resources:
+            requests:
+              storage: 20Gi
+
+kubelet:
+  serviceMonitor:
+    enabled: true
+    cAdvisor: true
+    https: true
+    probes: true
+
+
+defaultRules:
+  create: true
+  rules:
+    # 사용 환경에 맞춰 true/false 조정 (핵심만 true)
+    kubernetesResources: true     # 네임스페이스/파드/컨테이너 리소스 집계
+    kubelet: true                 # cAdvisor 기반 CPU/메모리 등
+    kubeStateMetrics: true        # KSM 기반 리소스 룰
+    node: true                    # 노드 관련 룰
+    networking: true              # 네트워킹 관련(원하면)
+    prometheus: true              # Prometheus 자체 룰
+    # etcd, kubeScheduler 등 미사용이면 false 권장
+    etcd: false
+    kubeScheduler: false
