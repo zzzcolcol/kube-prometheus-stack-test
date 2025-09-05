@@ -104,7 +104,7 @@ alertmanager:
     receivers:
     - name: 'slack-alerts'
       slack_configs:
-      - api_url: 'https://hooks.slack.com/services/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'
+      - api_url: ''
         channel: '#alarm'
         icon_url: https://avatars3.githubusercontent.com/u/3380462
         title: |-
