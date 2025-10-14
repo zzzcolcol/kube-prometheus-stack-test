@@ -1,0 +1,398 @@
+# 특정 노드 그룹 타겟팅 설정 (기본 파일의 'observability' 설정 유지)
+global:
+  # 2. NodeAffinity: 백업 설정 (더 유연한 선택)
+  nodeAffinity: &global-affinity
+    requiredDuringSchedulingIgnoredDuringExecution:
+      nodeSelectorTerms:
+        - matchExpressions:
+            - key: role
+              operator: In
+              values:
+                - devops
+
+  # 3. Tolerations: 전용 노드에 스케줄링 허용
+  tolerations: &global-tolerations
+    - key: role
+      operator: Equal
+      value: devops
+      effect: NoSchedule
+
+# Grafana 설정 (Deployment)
+grafana:
+  enabled: true
+  defaultDashboardsEnabled: false
+  defaultDashboardsTimezone: "Asia/Seoul"
+  grafana.ini:
+    paths:
+      data: /var/lib/grafana/
+      logs: /var/log/grafana
+      plugins: /var/lib/grafana/plugins
+      provisioning: /etc/grafana/provisioning
+    analytics:
+      check_for_updates: true
+    log:
+      mode: console
+    alerting:
+      enabled: false
+    unified_alerting:
+      enabled: true
+
+  adminUser: admin
+  adminPassword: "vppadmin1!"
+
+  
+  sidecar:
+    dashboards:
+      enabled: true
+      label: grafana_dashboard
+      labelValue: "1"
+      # Allow discovery in all namespaces for dashboards
+      searchNamespace: ALL
+
+      # Support for new table panels, when enabled grafana auto migrates the old table panels to newer table panels
+      enableNewTablePanelSyntax: false
+
+      ## Annotations for Grafana dashboard configmaps
+      ##
+      annotations: {}
+      multicluster:
+        global:
+          enabled: false
+        etcd:
+          enabled: false
+      provider:
+        allowUiUpdates: false
+    datasources:
+      enabled: true
+      defaultDatasourceEnabled: true
+      isDefaultDatasource: true
+      name: Prometheus
+      uid: prometheus
+      httpMethod: POST
+      createPrometheusReplicasDatasources: false
+      prometheusServiceName: prometheus-operated
+      label: grafana_datasource
+      labelValue: "1"
+      alertmanager:
+        enabled: true
+        name: Alertmanager
+        uid: alertmanager
+        handleGrafanaManagedAlerts: false
+        implementation: prometheus
+
+
+
+  additionalDataSources:
+    - name: Loki
+      type: loki
+      access: proxy
+      orgId: 1
+      url: "http://loki-gateway.monitoring.svc.cluster.local:80"
+      basicAuth: false
+      isDefault: false
+      version: 1
+      editable: false
+      jsonData:
+        maxLines: 1000
+        timeout: 60s
+        httpMethod: POST
+
+  # 특정 노드 그룹에만 스케줄링
+  affinity:
+    nodeAffinity: *global-affinity
+  tolerations: *global-tolerations
+
+  # Service 설정
+  service:
+    type: ClusterIP
+    port: 80
+    targetPort: 3000
+
+  # Ingress 설정
+  ingress:
+    enabled: true
+    ingressClassName: "alb"
+    annotations:
+      kubernetes.io/ingress.class: alb
+      alb.ingress.kubernetes.io/scheme: internet-facing
+      alb.ingress.kubernetes.io/target-type: ip
+      alb.ingress.kubernetes.io/listen-ports: '[{"HTTP":80}]'
+      alb.ingress.kubernetes.io/healthcheck-port: "3000"
+      alb.ingress.kubernetes.io/healthcheck-protocol: HTTP
+      alb.ingress.kubernetes.io/healthcheck-path: "/api/health"
+      alb.ingress.kubernetes.io/load-balancer-name: "zzzcolcol-prod-ops-grafana-alb"
+    labels: {}
+    hosts: []
+    paths: []
+    tls: []
+
+  # Persistent Volume 설정
+  persistence:
+    enabled: true
+    storageClassName: monitor-sc
+    accessModes:
+      - ReadWriteOnce
+    size: 10Gi
+  
+  ## MERGED: value-test.yaml 파일에서 grafana.serviceMonitor 설정을 추가했습니다.
+  serviceMonitor:
+    enabled: true
+    path: "/metrics"
+    labels: {}
+    interval: ""
+    scheme: http
+    tlsConfig: {}
+    scrapeTimeout: 30s
+    relabelings: []
+
+## MERGED: value-test.yaml 파일에서 kubernetesServiceMonitors 설정을 추가했습니다.
+kubernetesServiceMonitors:
+  enabled: true
+
+## MERGED: value-test.yaml 파일에서 kubeApiServer 설정을 추가했습니다.
+kubeApiServer:
+  enabled: true
+  tlsConfig:
+    serverName: kubernetes
+    insecureSkipVerify: false
+  serviceMonitor:
+    enabled: true
+    jobLabel: component
+    selector:
+      matchLabels:
+        component: apiserver
+        provider: kubernetes
+
+# Prometheus 설정 (StatefulSet)
+prometheus:
+  prometheusSpec:
+    ruleSelector: {} 
+    # 특정 노드 그룹에만 스케줄링
+    affinity:
+      nodeAffinity: *global-affinity
+    tolerations: *global-tolerations
+
+    # 기본 설정
+    # 30일 보관
+    retention: 30d
+
+    externalLabels:
+      service_id: ""  #
+      service_name: "EKS"         #
+
+
+
+
+
+    storageSpec:
+      volumeClaimTemplate:
+        spec:
+          storageClassName: monitor-sc
+          accessModes:
+            - ReadWriteOnce
+          resources:
+            requests:
+              storage: 20Gi
+  ingress:
+    enabled: false
+    ingressClassName: "alb"
+    annotations:
+      kubernetes.io/ingress.class: alb
+      alb.ingress.kubernetes.io/scheme: internet-facing
+      alb.ingress.kubernetes.io/target-type: ip
+      alb.ingress.kubernetes.io/listen-ports: '[{"HTTP":80}]'
+      alb.ingress.kubernetes.io/load-balancer-name: zzzcolcol-prod-prometheus-alb
+    hosts: []
+    path: /
+    pathType: Prefix
+
+  service:
+    type: ClusterIP
+    port: 80
+    targetPort: 9090
+
+## MERGED: value-test.yaml 파일의 defaultRules 설정으로 교체했습니다.
+defaultRules:
+  create: true
+  rules:
+    # 사용 환경에 맞춰 true/false 조정 (핵심만 true)
+    kubernetesResources: true     # 네임스페이스/파드/컨테이너 리소스 집계
+    kubelet: true                 # cAdvisor 기반 CPU/메모리 등
+    kubeStateMetrics: true        # KSM 기반 리소스 룰
+    node: true                    # 노드 관련 룰
+    networking: true              # 네트워킹 관련(원하면)
+    prometheus: true              # Prometheus 자체 룰
+    # etcd, kubeScheduler 등 미사용이면 false 권장
+    etcd: false
+    kubeScheduler: false
+  disabled:
+    KubeSchedulerDown: true         
+    KubeControllerManagerDown: true 
+
+
+# AlertManager 설정 (StatefulSet)
+alertmanager:
+  enabled: true
+  networkPolicy:
+    enabled: false
+    policyTypes:
+      - Ingress
+    enableClusterRules: true
+    monitoringRules:
+      prometheus: true
+      configReloader: true
+  serviceAccount:
+    create: true
+    name: ""
+    annotations: {}
+    automountServiceAccountToken: true
+
+  config:
+    global:
+      resolve_timeout: 5m
+    inhibit_rules:
+      - source_matchers:
+          - 'severity = Critical'
+        target_matchers:
+          - 'severity =~ High'
+        equal:
+          - 'namespace'
+          - 'alertname'
+      - source_matchers:
+          - 'alertname = InfoInhibitor'
+        target_matchers:
+          - 'severity = info'
+        equal:
+          - 'namespace'
+      - target_matchers:
+          - 'alertname = InfoInhibitor'
+
+    route:
+      group_by: ['namespace', 'alertname', 'severity']   # ← severity도 묶으면 슬랙 노이즈 감소
+      group_wait: 60s
+      group_interval: 5m
+      repeat_interval: 12h
+      receiver: 'multi-alerts'
+      routes:
+        # Watchdog은 버그 검출용 상시 알림이라 보통 폐기
+        - receiver: 'null'
+          matchers:
+            - alertname = "Watchdog"
+        # (선택) 크리티컬은 따로 채널 분리하고 싶을 때
+        # - receiver: 'multi-alerts-critical'
+        #   matchers:
+        #     - severity = "critical"
+
+    receivers:
+    - name: 'multi-alerts'  # 기존 Slack + MARK API
+      slack_configs:
+      - api_url: ''
+        channel: '#alarm'
+        ## Slack 메시지 템플릿을 이미지 가이드에 맞춰 수정합니다.
+        title: >-
+          [{{ .Status | toUpper }}]
+          [{{ with .CommonLabels.severity }}{{ . | toUpper }}{{ else }}N/A{{ end }}]
+          {{ with .CommonLabels.service_name }}{{ . }}{{ else }}Service{{ end }}
+          - {{ with .CommonLabels.alertname }}{{ . }}{{ else }}Alert{{ end }}
+
+        text: |-
+          {{- $a := index .Alerts 0 -}}
+          {{- $c := .CommonLabels -}}
+          *status*: {{ .Status }}
+          *startsAt*: {{ $a.StartsAt.Format "2006-01-02T15:04:05Z07:00" }}
+          {{- if eq .Status "resolved" }}
+          *endsAt*: {{ $a.EndsAt.Format "2006-01-02T15:04:05Z07:00" }}
+          {{- end }}
+          *alertname*: {{- if $a.Labels.alertname -}}{{ $a.Labels.alertname }}{{- else if $c.alertname -}}{{ $c.alertname }}{{- else -}}Alert{{- end }}
+          *service_id*: {{- if $a.Labels.service_id -}}{{ $a.Labels.service_id }}{{- else if $c.service_id -}}{{ $c.service_id }}{{- else -}}n/a{{- end }}
+          *service_name*: {{- if $a.Labels.service_name -}}{{ $a.Labels.service_name }}{{- else if $c.service_name -}}{{ $c.service_name }}{{- else -}}n/a{{- end }}
+          {{- if $a.Labels.instance_name }}
+          *targets*: {{ $a.Labels.instance_name }}
+          {{- else if $a.Labels.targets }}
+          *targets*: {{ $a.Labels.targets }}
+          {{- else if $c.instance_name }}
+          *targets*: {{ $c.instance_name }}
+          {{- else if $c.targets }}
+          *targets*: {{ $c.targets }}
+          {{- else }}
+          *targets*: n/a
+          {{- end }}
+          *severity*: {{- if $a.Labels.severity -}}{{ $a.Labels.severity }}{{- else if $c.severity -}}{{ $c.severity }}{{- else -}}n/a{{- end }}
+          {{- if $a.Annotations.description }}
+          *description*: {{ $a.Annotations.description }}
+          {{- else if $.CommonAnnotations.description }}
+          *description*: {{ $.CommonAnnotations.description }}
+          {{- end }}
+          {{- with $a.GeneratorURL }}
+          *details*: <{{ . }}|Graph Link>
+          {{- end }}
+
+        send_resolved: true
+
+
+    - name: 'null'
+    templates:
+    - '/etc/alertmanager/config/*.tmpl'
+
+  ingress:
+    enabled: false
+    ingressClassName: "alb"
+    annotations:
+      kubernetes.io/ingress.class: alb
+      alb.ingress.kubernetes.io/scheme: internet-facing
+      alb.ingress.kubernetes.io/target-type: ip
+      alb.ingress.kubernetes.io/listen-ports: '[{"HTTP":80}]'
+    hosts: []
+    path: /
+    pathType: Prefix
+
+  service:
+    type: ClusterIP
+    port: 80
+    targetPort: 9093
+  alertmanagerSpec:
+    affinity: *global-affinity
+    tolerations: *global-tolerations
+    storage:
+      volumeClaimTemplate:
+        spec:
+          storageClassName: monitor-sc
+          accessModes: ["ReadWriteOnce"]
+          resources:
+            requests:
+              storage: 10Gi
+
+## MERGED: value-test.yaml 파일에서 kubelet 설정을 추가했습니다.
+kubelet:
+  serviceMonitor:
+    enabled: true
+    cAdvisor: true
+    https: true
+    probes: true
+
+# Prometheus Node Exporter 설정 (DaemonSet)
+nodeExporter:
+  tolerations: *global-tolerations
+
+# Kube State Metrics 설정 (Deployment)
+kubeStateMetrics:
+  tolerations: *global-tolerations
+  enabled: true
+
+## Configuration for kube-state-metrics subchart
+kube-state-metrics:
+  metricLabelsAllowlist:
+    - nodes=[eks.amazonaws.com/nodegroup,karpenter.sh/nodepool,eks.amazonaws.com/capacityType,topology.kubernetes.io/zone]
+  affinity: *global-affinity
+  tolerations: *global-tolerations #
+  namespaceOverride: ""
+  rbac:
+    create: true
+  releaseLabel: true
+
+# Prometheus Operator 설정 (Deployment)
+prometheusOperator:
+  # 특정 노드 그룹에만 스케줄링
+  affinity:
+    nodeAffinity: *global-affinity
+  tolerations: *global-tolerations
